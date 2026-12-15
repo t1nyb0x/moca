@@ -129,17 +129,20 @@ impl SpeechSynthesizer for HttpSynthesizer {
         Ok(shirataki::emotions_from_json(&value))
     }
 
-    async fn synthesize(&self, request: SynthesizeRequest) -> Result<Vec<u8>, TtsError> {
-        let bytes = match self.kind {
+    async fn synthesize(&self, request: SynthesizeRequest) -> Result<super::SpeechAudio, TtsError> {
+        let audio = match self.kind {
             TtsKind::Voicevox => self.synthesize_voicevox(&request).await?,
-            TtsKind::Shirataki | TtsKind::Cevio => self.synthesize_shirataki(&request).await?,
+            TtsKind::Shirataki | TtsKind::Cevio => super::SpeechAudio {
+                wav: self.synthesize_shirataki(&request).await?,
+                timing: Vec::new(),
+            },
         };
 
         // 空の応答は成功に見えるが再生できない。ここで気づけるようにする。
-        if bytes.is_empty() {
+        if audio.wav.is_empty() {
             return Err(TtsError::Protocol);
         }
-        Ok(bytes)
+        Ok(audio)
     }
 
     async fn health_check(&self) -> Result<(), TtsError> {
@@ -149,7 +152,10 @@ impl SpeechSynthesizer for HttpSynthesizer {
 
 impl HttpSynthesizer {
     /// VOICEVOX は 2 段階。問い合わせを作り、調整してから合成する。
-    async fn synthesize_voicevox(&self, request: &SynthesizeRequest) -> Result<Vec<u8>, TtsError> {
+    async fn synthesize_voicevox(
+        &self,
+        request: &SynthesizeRequest,
+    ) -> Result<super::SpeechAudio, TtsError> {
         let speaker = request.effective_speaker();
 
         let response = self
@@ -176,12 +182,16 @@ impl HttpSynthesizer {
             .await
             .map_err(|err| self.wrap(&err))?;
 
-        Ok(Self::check(response)
+        let wav = Self::check(response)
             .await?
             .bytes()
             .await
             .map_err(|err| self.wrap(&err))?
-            .to_vec())
+            .to_vec();
+        Ok(super::SpeechAudio {
+            wav,
+            timing: voicevox::timing(&query).unwrap_or_default(),
+        })
     }
 
     /// キャストの感情成分。取れなければ空を返し、合成は続ける。
@@ -291,7 +301,7 @@ mod tests {
             .synthesize(request("ごきげんよう", "2", VoicePreset::default()))
             .await
             .unwrap();
-        assert_eq!(&audio[0..4], b"RIFF");
+        assert_eq!(&audio.into_response()[0..4], b"RIFF");
     }
 
     #[tokio::test]
@@ -299,11 +309,10 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/audio_query"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_string(
-                    r#"{"speedScale":1.0,"pitchScale":0.0,"intonationScale":1.0}"#,
-                ),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"speedScale":1.0,"prePhonemeLength":0.1,"postPhonemeLength":0.1,
+                    "accent_phrases":[{"moras":[{"vowel":"a","vowel_length":0.2}]}]}"#,
+            ))
             .mount(&server)
             .await;
         Mock::given(method("POST"))
@@ -313,16 +322,23 @@ mod tests {
             .await;
 
         let tts = HttpSynthesizer::new(TtsKind::Voicevox, server.uri()).unwrap();
-        tts.synthesize(request(
-            "やあ",
-            "2",
-            VoicePreset {
-                speed: Some(1.2),
-                ..VoicePreset::default()
-            },
-        ))
-        .await
-        .unwrap();
+        let audio = tts
+            .synthesize(request(
+                "やあ",
+                "2",
+                VoicePreset {
+                    speed: Some(1.2),
+                    ..VoicePreset::default()
+                },
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(audio.timing, [(8, b'-'), (24, b'a'), (32, b'-')]);
+        let packet = audio.into_response();
+        assert_eq!(&packet[..8], b"LIP1\x03\0\0\0");
+        assert_eq!(&packet[8..13], &[8, 0, 0, 0, b'-']);
+        assert_eq!(&packet[23..], wav_bytes());
 
         let requests = server.received_requests().await.unwrap();
         let synthesis = requests
@@ -410,7 +426,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(&audio[0..4], b"RIFF");
+        assert_eq!(&audio.into_response()[0..4], b"RIFF");
     }
 
     // --- 失敗 ---
@@ -480,6 +496,41 @@ mod tests {
         );
     }
 
+    /// 通常の VOICEVOX Engine で WAV の長さと時刻表を照合する。
+    #[tokio::test]
+    #[ignore = "VOICEVOX Engine の起動が必要"]
+    async fn 実物の_voicevox_で話速を変えても発音時間が合う() {
+        let tts = HttpSynthesizer::new(TtsKind::Voicevox, "http://127.0.0.1:50021").unwrap();
+        let speakers = tts.speakers().await.unwrap();
+        let speaker = &speakers[0].styles[0].id;
+        for speed in [1.0, 1.5] {
+            let audio = tts
+                .synthesize(request(
+                    "今日は、いい天気。",
+                    speaker,
+                    VoicePreset {
+                        speed: Some(speed),
+                        ..VoicePreset::default()
+                    },
+                ))
+                .await
+                .unwrap();
+            // 標準 PCM WAV の fmt と data から秒数を計算する。
+            let wav = &audio.wav;
+            assert_eq!(&wav[12..16], b"fmt ");
+            let rate = u32::from_le_bytes(wav[28..32].try_into().unwrap());
+            let pos = wav.windows(4).position(|w| w == b"data").unwrap() + 4;
+            let size = u32::from_le_bytes(wav[pos..pos + 4].try_into().unwrap());
+            let seconds = f64::from(size) / f64::from(rate);
+            let expected = f64::from(audio.timing.last().unwrap().0) / 93.75;
+            assert!(
+                (seconds - expected).abs() <= 1.0 / 93.75,
+                "{speed}: {seconds} != {expected}"
+            );
+            assert!(audio.timing.iter().any(|&(_, v)| v == b'o'));
+        }
+    }
+
     /// 実物の shirataki へ繋いで往復を確かめる。
     ///
     /// wiremock は自分が思う形しか返さないので、思い込みごと通ってしまう。
@@ -511,6 +562,8 @@ mod tests {
             .await
             .expect("音声合成");
 
+        assert!(wav.timing.is_empty());
+        let wav = wav.wav;
         assert!(wav.len() > 1024, "音声が小さすぎる: {} バイト", wav.len());
         assert_eq!(&wav[0..4], b"RIFF", "WAV になっていない");
         assert_eq!(&wav[8..12], b"WAVE", "WAV になっていない");

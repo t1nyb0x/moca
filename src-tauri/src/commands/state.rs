@@ -238,7 +238,7 @@ impl AppState {
         text: &str,
         emotion: &str,
         intensity: f64,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<crate::tts::SpeechAudio> {
         if text.trim().is_empty() {
             return Err(CommandError::invalid("読み上げる本文がありません"));
         }

@@ -158,7 +158,7 @@ pub async fn tts_emotion_axes(
     state.tts_emotion_axes(kind, &base_url, &speaker).await
 }
 
-/// 合成した WAV を生のバイト列で返す。
+/// 発音時間があれば WAV の先頭に付ける（docs/ipc-contract.md 2.7）。
 ///
 /// 音声は数百 KB になる。JSON の数値配列で運ぶと数倍に膨れるので、
 /// 生の応答を使う。
@@ -173,7 +173,7 @@ pub async fn tts_synthesize(
     let audio = state
         .tts_synthesize(&character_id, &text, &emotion, intensity)
         .await?;
-    Ok(tauri::ipc::Response::new(audio))
+    Ok(tauri::ipc::Response::new(audio.into_response()))
 }
 
 // --- チャット ---

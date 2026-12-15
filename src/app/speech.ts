@@ -41,25 +41,25 @@ export class SpeechQueue {
       segment.cue.emotion,
       segment.cue.intensity,
     ).then(
-      (wav) => ({ wav, error: null }),
-      (error: unknown) => ({ wav: null, error }),
+      (audio) => ({ audio, error: null }),
+      (error: unknown) => ({ audio: null, error }),
     );
 
     this.#chain = this.#chain.then(async () => {
       if (generation !== this.#generation) return;
-      const { wav, error } = await pending;
+      const { audio, error } = await pending;
       if (generation !== this.#generation) return;
-      if (wav === null) {
+      if (audio === null) {
         this.onError?.(error);
         return;
       }
       try {
-        const playback = await this.#player.play(wav);
+        const playback = await this.#player.play(audio.wav);
         if (generation !== this.#generation) {
           playback.stop();
           return;
         }
-        this.onSegment?.(segment, playback);
+        this.onSegment?.(segment, { ...playback, timing: audio.timing });
         await playback.finished;
       } catch (playbackError) {
         this.onError?.(playbackError);

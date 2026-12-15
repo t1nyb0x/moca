@@ -442,7 +442,7 @@ impl SpeechSynthesizer for CevioSynthesizer {
         .await
     }
 
-    async fn synthesize(&self, request: SynthesizeRequest) -> Result<Vec<u8>, TtsError> {
+    async fn synthesize(&self, request: SynthesizeRequest) -> Result<super::SpeechAudio, TtsError> {
         let params = build_params(&request);
 
         let bytes = Self::on_com_thread(move |talker| {
@@ -463,7 +463,10 @@ impl SpeechSynthesizer for CevioSynthesizer {
         if bytes.is_empty() {
             return Err(TtsError::Protocol);
         }
-        Ok(bytes)
+        Ok(super::SpeechAudio {
+            wav: bytes,
+            timing: Vec::new(),
+        })
     }
 
     async fn health_check(&self) -> Result<(), TtsError> {
@@ -624,6 +627,8 @@ mod tests {
             .await
             .expect("音声合成");
 
+        assert!(wav.timing.is_empty());
+        let wav = wav.wav;
         assert!(wav.len() > 1024, "音声が小さすぎる: {} バイト", wav.len());
         assert_eq!(&wav[0..4], b"RIFF", "WAV になっていない");
         assert_eq!(&wav[8..12], b"WAVE", "WAV になっていない");

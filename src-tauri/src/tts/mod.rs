@@ -20,6 +20,31 @@ use async_trait::async_trait;
 use error::TtsError;
 use types::{SpeakerInfo, SynthesizeRequest};
 
+/// WAV と、その合成に使った発音の終端フレーム・母音記号の組。
+#[derive(Debug)]
+pub struct SpeechAudio {
+    pub wav: Vec<u8>,
+    pub timing: Vec<(u32, u8)>,
+}
+
+impl SpeechAudio {
+    /// 並行合成でも別の文と混ざらないよう、時刻表を WAV と一緒に返す。
+    pub fn into_response(self) -> Vec<u8> {
+        if self.timing.is_empty() {
+            return self.wav;
+        }
+        let mut bytes = Vec::with_capacity(8 + self.timing.len() * 5 + self.wav.len());
+        bytes.extend_from_slice(b"LIP1");
+        bytes.extend_from_slice(&(self.timing.len() as u32).to_le_bytes());
+        for (end, vowel) in self.timing {
+            bytes.extend_from_slice(&end.to_le_bytes());
+            bytes.push(vowel);
+        }
+        bytes.extend(self.wav);
+        bytes
+    }
+}
+
 /// 合成器の口。
 ///
 /// 実装は接続の仕方ごとに置く。HTTP は [`http::HttpSynthesizer`]、COM は
@@ -31,8 +56,8 @@ pub trait SpeechSynthesizer: Send + Sync {
     /// 話者が持つ感情成分の名前。VOICEVOX には無いので空を返す。
     async fn emotion_axes(&self, speaker: &str) -> Result<Vec<String>, TtsError>;
 
-    /// WAV のバイト列を返す。
-    async fn synthesize(&self, request: SynthesizeRequest) -> Result<Vec<u8>, TtsError>;
+    /// WAV と取得できた発音時間を返す。
+    async fn synthesize(&self, request: SynthesizeRequest) -> Result<SpeechAudio, TtsError>;
 
     async fn health_check(&self) -> Result<(), TtsError>;
 }

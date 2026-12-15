@@ -1,4 +1,4 @@
-import { rmsOf, type AudioSample } from "@/domain/lipsync/audio";
+import { rmsOf, type AudioSample, type LipTiming } from "@/domain/lipsync/audio";
 
 /**
  * 読み上げ音声の再生と、口を動かすための観測。
@@ -11,6 +11,7 @@ import { rmsOf, type AudioSample } from "@/domain/lipsync/audio";
 const FFT_SIZE = 512;
 
 export type Playback = {
+  readonly timing?: readonly LipTiming[] | undefined;
   /** 今の再生位置と音量。毎フレーム呼ばれる。 */
   readonly sample: () => AudioSample;
   /** 途中で止める。冪等。 */

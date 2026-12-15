@@ -68,6 +68,7 @@ import {
   evaluateAudioLipSync,
   type AudioLipSyncState,
   type AudioSample,
+  type LipTiming,
 } from "@/domain/lipsync/audio";
 import type { CameraState } from "@/ipc/generated/CameraState";
 import type { IdleSettings } from "@/ipc/generated/IdleSettings";
@@ -458,11 +459,12 @@ export class Viewer {
     emotion: EmotionCue | null,
     gestures: readonly GestureCue[],
     sample: () => AudioSample,
+    timing?: readonly LipTiming[],
   ): void {
     // 疑似リップシンクの積み残しを持ち込まない。二重に口が動いてしまう。
     this.#lipSync = createLipSyncState();
     this.#speechMarkers = [];
-    this.#audioLipSync = createAudioLipSyncState(text);
+    this.#audioLipSync = createAudioLipSyncState(text, timing);
     this.#audioSampler = sample;
     // 身振りはこの音声の先頭に対応する。待たずにここで始める。
     for (const gesture of gestures) this.playGesture(gesture.tag, gesture.intensity);
