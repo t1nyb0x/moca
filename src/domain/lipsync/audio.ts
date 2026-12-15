@@ -87,10 +87,10 @@ export function advanceAudioLipSync(
 
   let { current, closed, index } = state;
 
-  // 再生位置までのキューをまとめて消化する。取りこぼすと口形が固まる。
+  // 現在の区間も含めて消化する。再生位置が 1 に届く前に音声が終わることがある。
   const wanted = Math.min(
     state.cues.length,
-    Math.floor(clamp01(sample.progress) * state.cues.length),
+    Math.floor(clamp01(sample.progress) * state.cues.length) + 1,
   );
   for (let i = index; i < wanted; i += 1) {
     const cue = state.cues[i];
