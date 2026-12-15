@@ -323,6 +323,7 @@ export function ViewerHost(): React.JSX.Element {
             audio.segment.cue,
             audio.segment.gestures,
             audio.playback.sample,
+            audio.playback.timing,
           );
         },
       ),

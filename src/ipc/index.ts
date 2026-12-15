@@ -23,6 +23,7 @@ import type { SpeakerInfo } from "./generated/SpeakerInfo";
 import type { TtsKind } from "./generated/TtsKind";
 import type { CursorPoint } from "./generated/CursorPoint";
 import type { WindowSize } from "./generated/WindowSize";
+import { decodeSpeech } from "./speech";
 import { toCommandError } from "./errors";
 
 /** 失敗を必ず CommandError にそろえる。 */
@@ -160,15 +161,15 @@ export const ttsEmotionAxes = (
 /**
  * 感情に応じた声で読み上げた WAV を得る。
  *
- * 音声は数百 KB になるため生のバイト列で届く (docs/ipc-contract.md 2.6)。
+ * 音声は数百 KB になるため生のバイト列で届く (docs/ipc-contract.md 2.7)。
  */
 export const ttsSynthesize = (
   characterId: string,
   text: string,
   emotion: string,
   intensity: number,
-): Promise<ArrayBuffer> =>
-  call("tts_synthesize", { characterId, text, emotion, intensity });
+) =>
+  call<ArrayBuffer>("tts_synthesize", { characterId, text, emotion, intensity }).then(decodeSpeech);
 
 /**
  * マスコット表示へ切り替える (要件 F-13-1)。

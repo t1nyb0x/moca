@@ -8,8 +8,7 @@ import { cuesOf, type Viseme, type VisemeCue } from "./viseme";
  * 実際の発話と少しずつずれていく。読み上げた音声があるなら、推測する
  * 必要は無い。
  *
- * - どの口形か: 合成に渡したのと同じ文から作ったキューを、再生位置で
- *   割り当てる。文と音声は同じものなので位置は対応する。
+ * - どの口形か: 合成器の発音時間を優先し、無ければ文字ごとに等分する。
  * - どれだけ開くか: その瞬間の音量。息継ぎや無声区間で自然に閉じる。
  *
  * 評価結果は疑似リップシンクと同じ WeightMap なので、合成器の有無で
@@ -43,7 +42,12 @@ export const DEFAULT_AUDIO_LIPSYNC_CONFIG: AudioLipSyncConfig = {
   peakFloor: 0.08,
 };
 
+/** 発音区間の終端（合成器のフレーム数）と、その区間の口形。 */
+export type LipTiming = { readonly end: number; readonly cue: VisemeCue };
+
 export type AudioLipSyncState = {
+  /** WAV の長さに対する各区間の終了位置。null の場合は文字数で等分。 */
+  readonly ends: readonly number[] | null;
   /** 読み上げる文から作った口形の並び。 */
   readonly cues: readonly VisemeCue[];
   /** 次に見るキューの位置。 */
@@ -59,9 +63,15 @@ export type AudioLipSyncState = {
 };
 
 /** 読み上げる文から状態を作る。再生開始前に呼ぶ。 */
-export function createAudioLipSyncState(text = ""): AudioLipSyncState {
+export function createAudioLipSyncState(
+  text = "",
+  timing?: readonly LipTiming[],
+): AudioLipSyncState {
+  const total = timing?.at(-1)?.end;
+
   return {
-    cues: cuesOf(text),
+    cues: timing && total ? timing.map((item) => item.cue) : cuesOf(text),
+    ends: timing && total ? timing.map((item) => item.end / total) : null,
     index: 0,
     current: null,
     closed: false,
@@ -88,13 +98,13 @@ export function advanceAudioLipSync(
   let { current, closed, index } = state;
 
   // 現在の区間も含めて消化する。再生位置が 1 に届く前に音声が終わることがある。
-  const wanted = Math.min(
-    state.cues.length,
-    Math.floor(clamp01(sample.progress) * state.cues.length) + 1,
-  );
-  for (let i = index; i < wanted; i += 1) {
-    const cue = state.cues[i];
+  const progress = clamp01(sample.progress);
+  while (index < state.cues.length) {
+    const start = index === 0 ? 0 : state.ends?.[index - 1] ?? index / state.cues.length;
+    if (progress < start) break;
+    const cue = state.cues[index];
     if (cue === undefined) break;
+    index += 1;
     if (cue.kind === "viseme") {
       current = cue.viseme;
       closed = false;
@@ -104,7 +114,6 @@ export function advanceAudioLipSync(
       closed = true;
     }
   }
-  index = Math.max(index, wanted);
 
   const decayed = Math.max(state.peak - config.peakDecayPerSecond * deltaSeconds, 0);
   const peak = Math.max(decayed, sample.amplitude);

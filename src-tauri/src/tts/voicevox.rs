@@ -81,10 +81,133 @@ pub fn speakers_from_json(value: &Value) -> Vec<SpeakerInfo> {
         .collect()
 }
 
+/// VOICEVOX と同じ順で休止・話速を反映し、音素ごとにフレームへ丸める。
+/// https://github.com/VOICEVOX/voicevox_engine/blob/master/voicevox_engine/tts_pipeline/tts_engine.py
+/// 一部でも不明なら文全体を文字同期に戻す。
+pub(super) fn timing(query: &Value) -> Option<Vec<(u32, u8)>> {
+    let speed = query["speedScale"].as_f64()?;
+    if speed <= 0.0 {
+        return None;
+    }
+    let frames = |seconds: f64| {
+        let n = (seconds / speed * 93.75).round_ties_even();
+        (seconds >= 0.0 && n <= u32::MAX as f64).then_some(n as u32)
+    };
+    let pause_scale = match query.get("pauseLengthScale") {
+        None => 1.0,
+        Some(scale) => scale.as_f64()?,
+    };
+    let mut track = Vec::new();
+    let mut end = 0u32;
+    let mut push = |length, vowel| {
+        if length > 0 {
+            end = end.checked_add(length)?;
+            track.push((end, vowel));
+        }
+        Some(())
+    };
+    push(frames(query["prePhonemeLength"].as_f64()?)?, b'-')?;
+    let mut voiced = false;
+    for phrase in query["accent_phrases"].as_array()? {
+        let moras = phrase["moras"].as_array()?;
+        for (i, mora) in moras.iter().enumerate() {
+            let vowel = match mora["vowel"].as_str()? {
+                "a" | "A" => b'a',
+                "i" | "I" => b'i',
+                "u" | "U" => b'u',
+                "e" | "E" => b'e',
+                "o" | "O" => b'o',
+                "N" | "cl" => b'-',
+                _ => return None,
+            };
+            let consonant = if mora["consonant"].is_null() {
+                0
+            } else {
+                frames(mora["consonant_length"].as_f64()?)?
+            };
+            let length = consonant.checked_add(frames(mora["vowel_length"].as_f64()?)?)?;
+            voiced |= vowel != b'-' && length > 0;
+            push(length, vowel)?;
+            // 疑問形で語尾に追加される同じ母音。
+            if i + 1 == moras.len()
+                && phrase["is_interrogative"] == true
+                && mora["pitch"].as_f64()? > 0.0
+            {
+                push(frames(0.15)?, vowel)?;
+            }
+        }
+        if !phrase["pause_mora"].is_null() {
+            let pause = if query["pauseLength"].is_null() {
+                phrase["pause_mora"]["vowel_length"].as_f64()?
+            } else {
+                query["pauseLength"].as_f64()?
+            };
+            push(frames(pause * pause_scale)?, b'-')?;
+        }
+    }
+    push(frames(query["postPhonemeLength"].as_f64()?)?, b'-')?;
+    voiced.then_some(track)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn 休止と語尾を含む各音素を話速に合わせる() {
+        let mut q = json!({
+            "speedScale":1.0,"prePhonemeLength":0.1,"postPhonemeLength":0.1,
+            "pauseLength":0.4,"pauseLengthScale":0.5,
+            "accent_phrases":[
+                {"moras":[{"consonant":"ky","consonant_length":0.04,"vowel":"o","vowel_length":0.1},
+                          {"vowel":"o","vowel_length":0.12},
+                          {"vowel":"cl","vowel_length":0.08}],
+                 "pause_mora":{"vowel":"pau","vowel_length":0.5}},
+                {"moras":[{"vowel":"I","vowel_length":0.1,"pitch":5.0}],"is_interrogative":true}
+            ]
+        });
+        assert_eq!(
+            timing(&q).unwrap(),
+            [
+                (9, b'-'),
+                (22, b'o'),
+                (33, b'o'),
+                (41, b'-'),
+                (60, b'-'),
+                (69, b'i'),
+                (83, b'i'),
+                (92, b'-')
+            ]
+        );
+        q["speedScale"] = json!(2.0);
+        assert_eq!(
+            timing(&q).unwrap(),
+            [
+                (5, b'-'),
+                (12, b'o'),
+                (18, b'o'),
+                (22, b'-'),
+                (31, b'-'),
+                (36, b'i'),
+                (43, b'i'),
+                (48, b'-')
+            ]
+        );
+        q["accent_phrases"][0]["moras"][1]["vowel_length"] = Value::Null;
+        assert!(timing(&q).is_none());
+    }
+
+    #[test]
+    fn 話速や子音長が不正なら文字同期に戻す() {
+        let mut q = json!({"speedScale":1.0,"prePhonemeLength":0,"postPhonemeLength":0,
+            "accent_phrases":[{"moras":[{"vowel":"a","vowel_length":0.1,"consonant":"k"}]}]});
+        assert!(timing(&q).is_none());
+        q["accent_phrases"][0]["moras"][0]["consonant_length"] = json!(0.1);
+        assert_eq!(timing(&q).unwrap(), [(18, b'a')]);
+        q["speedScale"] = json!(0);
+        assert!(timing(&q).is_none());
+    }
 
     fn query() -> Value {
         json!({ "speedScale": 1.0, "pitchScale": 0.0, "intonationScale": 1.0 })
