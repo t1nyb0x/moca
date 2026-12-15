@@ -26,6 +26,28 @@ function settle(
 }
 
 describe("advanceAudioLipSync", () => {
+  it("一文字でも再生開始から終了直前まで口が開く", () => {
+    let state = createAudioLipSyncState("あ");
+    for (let frame = 0; frame < 60; frame += 1) {
+      state = advanceAudioLipSync(state, 1 / 60, { progress: frame / 60, amplitude: LOUD });
+      expect(evaluateAudioLipSync(state).aa).toBeGreaterThan(0);
+    }
+    expect(evaluateAudioLipSync(settle(state, 1, 0))).toEqual({});
+  });
+
+  it("二文字目の区間に入った時点で最後の口形に切り替わる", () => {
+    const first = settle(createAudioLipSyncState("あい"), 0.49, LOUD);
+    expect(first.current).toBe("aa");
+    expect(settle(first, 0.5, LOUD).current).toBe("ih");
+  });
+
+  it("長音へ飛んでも直前の母音を保ち、句読点の区間で閉じる", () => {
+    const held = settle(createAudioLipSyncState("あいー。"), 0.6, LOUD);
+    expect(held.current).toBe("ih");
+    expect(held.index).toBe(3);
+    expect(evaluateAudioLipSync(settle(held, 0.75, LOUD))).toEqual({});
+  });
+
   it("再生位置に応じて口形が進む", () => {
     const state = createAudioLipSyncState("あいうえお");
     const early = settle(state, 0.1, LOUD);
